@@ -37,7 +37,147 @@ function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 }
 
+const SYMBOL_CODES: Array<[string, number]> = [
+  ["heavyrainandthunder", 95], ["heavyrain", 65], ["heavyrainshowers", 82],
+  ["rainandthunder", 95], ["rainshowersandthunder", 95], ["rain", 63], ["rainshowers", 81],
+  ["lightrainandthunder", 95], ["lightrainshowersandthunder", 95], ["lightrain", 61], ["lightrainshowers", 80],
+  ["lightdrizzle", 51], ["drizzle", 53],
+  ["fog", 45], ["cloudy", 3], ["partlycloudy", 2], ["fair", 1], ["clearsky", 0],
+];
+function symbolToCode(symbol: string | undefined | null): number | null {
+  if (!symbol) return null;
+  const base = symbol.replace(/_(day|night|polartwilight)$/, "");
+  for (const [name, code] of SYMBOL_CODES) if (base.includes(name)) return code;
+  return null;
+}
+
+// Offset de São Paulo (sem horário de verão desde 2019).
+function localStamp(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms - 3 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 16);
+}
+function localIso(iso: string): string {
+  return localStamp(iso) ? `${localStamp(iso)}:00-03:00` : iso;
+}
+
+type MetEntry = {
+  time: string;
+  data: {
+    instant?: { details?: { air_temperature?: number; wind_speed?: number; altitude?: number } };
+    next_1_hours?: { summary?: { symbol_code?: string }; details?: { precipitation_amount?: number; probability_of_precipitation?: number } };
+    next_12_hours?: { summary?: { symbol_code?: string }; details?: { precipitation_amount?: number; probability_of_precipitation?: number } };
+    next_6_hours?: { summary?: { symbol_code?: string }; details?: { precipitation_amount?: number; probability_of_precipitation?: number } };
+  };
+};
+
+/** Reserva: MET Norway (api.met.no), usada quando o Open-Meteo recusa (HTTP 429 etc.). */
+async function fetchMetNo(date: string): Promise<WeatherResponse> {
+  const cities: CityWeather[] = await Promise.all(
+    WEATHER_CITIES.map(async city => {
+      const url = new URL("https://api.met.no/weatherapi/locationforecast/2.0/compact");
+      url.searchParams.set("lat", String(city.latitude));
+      url.searchParams.set("lon", String(city.longitude));
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(20000),
+        headers: { "User-Agent": "EPR-VDM-previsao/1.0 (previsaoeprsjpvdm.com.br)", Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error(`MET Norway HTTP ${response.status}`);
+      const payload = (await response.json()) as { properties?: { timeseries?: MetEntry[] } };
+      const series = payload.properties?.timeseries ?? [];
+      const r1 = (v: number | undefined) => (typeof v === "number" ? Math.round(v * 10) / 10 : null);
+
+      let sunrise: string | null = null;
+      let sunset: string | null = null;
+      for (const entry of series) {
+        const det = entry.data.instant?.details;
+        if (det && det.air_temperature === undefined && det.altitude !== undefined) {
+          const stamp = localStamp(entry.time);
+          if (!stamp.startsWith(date)) continue;
+          const hour = Number(stamp.slice(11, 13));
+          if (hour < 12 && !sunrise) sunrise = localIso(entry.time);
+          if (hour >= 12 && !sunset) sunset = localIso(entry.time);
+        }
+      }
+
+      const hourly: CityWeather["hourly"] = [];
+      let tMax: number | null = null;
+      let tMin: number | null = null;
+      let windMax: number | null = null;
+      let rainSum = 0;
+      let rainProb: number | null = null;
+      const codeCount = new Map<number, number>();
+      for (let hour = 0; hour < 24; hour++) {
+        const stamp = `${date}T${String(hour).padStart(2, "0")}:00`;
+        const exact = series.find(e => localStamp(e.time) === stamp);
+        const near = series.filter(e => localStamp(e.time).startsWith(date) && Number(localStamp(e.time).slice(11, 13)) === hour);
+        const tempEntry = exact ?? near.find(e => e.data.instant?.details?.air_temperature !== undefined);
+        const temp = r1(tempEntry?.data.instant?.details?.air_temperature);
+        const perHour = series.find(e => localStamp(e.time) === stamp && e.data.next_1_hours);
+        const perSix = series.find(e => {
+          const s = localStamp(e.time);
+          if (!e.data.next_6_hours || !s.startsWith(date)) return false;
+          const h = Number(s.slice(11, 13));
+          return h % 6 === 0 && hour >= h && hour < h + 6;
+        });
+        const perTwelve = series.find(e => {
+          const s = localStamp(e.time);
+          if (!e.data.next_12_hours || !s.startsWith(date)) return false;
+          const h = Number(s.slice(11, 13));
+          return h % 12 === 0 && hour >= h && hour < h + 12;
+        });
+        const block = perHour?.data.next_1_hours ?? perSix?.data.next_6_hours ?? perTwelve?.data.next_12_hours;
+        const share = perHour?.data.next_1_hours ? 1 : perSix?.data.next_6_hours ? 6 : 12;
+        const precip = block?.details?.precipitation_amount !== undefined ? r1(block.details.precipitation_amount / share) : null;
+        const prob = block?.details?.probability_of_precipitation ?? null;
+        const code = symbolToCode(block?.summary?.symbol_code);
+        hourly.push({ hour, temp, precip, prob });
+        if (temp !== null) {
+          tMax = tMax === null ? temp : Math.max(tMax, temp);
+          tMin = tMin === null ? temp : Math.min(tMin, temp);
+        }
+        const wind = exact?.data.instant?.details?.wind_speed;
+        if (typeof wind === "number") windMax = windMax === null ? wind : Math.max(windMax, wind);
+        if (perHour?.data.next_1_hours?.details?.precipitation_amount !== undefined) {
+          rainSum += perHour.data.next_1_hours.details.precipitation_amount;
+        } else if (perSix?.data.next_6_hours?.details?.precipitation_amount !== undefined) {
+          if (hour % 6 === 0) rainSum += perSix.data.next_6_hours.details.precipitation_amount;
+        } else if (hour % 12 === 0 && perTwelve?.data.next_12_hours?.details?.precipitation_amount !== undefined) {
+          rainSum += perTwelve.data.next_12_hours.details.precipitation_amount;
+        }
+        if (prob !== null) rainProb = rainProb === null ? prob : Math.max(rainProb, prob);
+        if (code !== null && hour >= 8 && hour <= 20) codeCount.set(code, (codeCount.get(code) ?? 0) + (code >= 61 ? 2 : 1));
+      }
+      let code: number | null = null;
+      let best = -1;
+      for (const [c, n] of Array.from(codeCount.entries())) if (n > best) { best = n; code = c; }
+      const hasData = hourly.some(h => h.temp !== null);
+      return {
+        key: city.key,
+        name: city.name,
+        state: city.state,
+        summary: hasData
+          ? { tMax, tMin, rainSum: r1(rainSum) ?? 0, rainProb, windMax: r1(windMax ?? undefined), code, sunrise, sunset }
+          : null,
+        hourly,
+      };
+    })
+  );
+  if (!cities.some(c => c.summary)) throw new Error("MET Norway sem dados para a data");
+  return { date, fetchedAt: new Date().toISOString(), source: "MET Norway", cities };
+}
+
 async function fetchCityData(date: string): Promise<WeatherResponse> {
+  try {
+    return await fetchOpenMeteo(date);
+  } catch (error) {
+    console.error("[weather] Open-Meteo indisponível, tentando MET Norway:", (error as Error).message);
+    return await fetchMetNo(date);
+  }
+}
+
+async function fetchOpenMeteo(date: string): Promise<WeatherResponse> {
   const url = new URL("https://api.open-meteo.com/v1/forecast");
   url.searchParams.set("latitude", WEATHER_CITIES.map(c => c.latitude).join(","));
   url.searchParams.set("longitude", WEATHER_CITIES.map(c => c.longitude).join(","));
