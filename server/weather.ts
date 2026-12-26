@@ -51,7 +51,7 @@ async function fetchCityData(date: string): Promise<WeatherResponse> {
   url.searchParams.set("forecast_days", "16");
 
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(20000),
     headers: { "User-Agent": "EPR-VDM/1.0" },
   });
   if (!response.ok) throw new Error(`Open-Meteo HTTP ${response.status}`);
@@ -139,7 +139,8 @@ export async function getWeather(date: string, refresh = false): Promise<Weather
     persistLastGood();
     return data;
   } catch (error) {
-    console.warn("[weather] falha ao consultar o Open-Meteo:", (error as Error).message);
+    const err = error as Error;
+    console.error("[weather] falha ao consultar o Open-Meteo:", err?.message, (err as any)?.cause?.code ?? "", (err as any)?.cause?.message ?? "");
     const fallback = lastGood.get(date);
     return fallback ? { ...fallback, source: "Open-Meteo (última consulta)" } : null;
   }
