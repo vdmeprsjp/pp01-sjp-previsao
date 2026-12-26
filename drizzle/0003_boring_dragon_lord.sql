@@ -1,0 +1,1 @@
+ALTER TABLE `vdm_days` ADD `rainAdjustPct` double DEFAULT 0 NOT NULL;

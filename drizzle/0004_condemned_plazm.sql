@@ -1,0 +1,1 @@
+ALTER TABLE `vdm_hours` ADD `rainAdjusted` int DEFAULT 0 NOT NULL;

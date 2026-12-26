@@ -1,0 +1,1 @@
+ALTER TABLE `vdm_days` ADD `rainBaseTotal` double;

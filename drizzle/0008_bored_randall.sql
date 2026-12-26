@@ -1,0 +1,1 @@
+ALTER TABLE `vdm_hours` ADD `rainBaseForecast` double;

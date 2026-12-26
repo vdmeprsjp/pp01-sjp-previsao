@@ -1,0 +1,11 @@
+{
+  "routes": [
+    { "path": "/", "title": "Painel do dia" },
+    { "path": "/previsao", "title": "Previsão por dia" },
+    { "path": "/previsao/:date", "title": "Previsão do dia" },
+    { "path": "/historico", "title": "Histórico e aderência" },
+    { "path": "/remanescentes", "title": "Remanescentes" },
+    { "path": "/remanescentes/:date", "title": "Remanescente do dia" },
+    { "path": "/equipe", "title": "Quadro de funcionários" }
+  ]
+}
